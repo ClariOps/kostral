@@ -14,6 +14,21 @@ Kostral runs analysis and optimization engines over Kubernetes manifests before 
 
 Built by [ClariOps](https://clariops.io).
 
+## Demo (about 5 minutes)
+
+[![Watch the KOSTRAL demo on Loom](https://cdn.loom.com/sessions/thumbnails/e6281c9220fc42179c161df46d0e8dca-with-play.gif)](https://www.loom.com/share/e6281c9220fc42179c161df46d0e8dca)
+
+[**Watch the demo on Loom**](https://www.loom.com/share/e6281c9220fc42179c161df46d0e8dca) · Captions available in the player.
+
+The demo shows how KOSTRAL brings independently developed engines into one contract-governed workflow:
+
+- A Helm-rendered manifest passes through a local security and remote engines.
+- All engines operate under one contract, producing a single report and exit code.
+- Two runs produce identical output, demonstrating deterministic execution.
+- An engine is swapped through `workflow.py` without changing the other components.
+- A rogue engine is rejected by the ServiceBus for violating its declared contract.
+
+
 ## Try it
 
 ```bash
