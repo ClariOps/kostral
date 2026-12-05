@@ -1,18 +1,29 @@
 # KOSTRAL engine contract v0
 
-Date: 2026-11-28 · `CONTRACT_VERSION = 1` (`kostral/core/contract.py`)
+Date: 2026-11-28 · Revised 2026-12-05 (documentation only, no behavior change) · `CONTRACT_VERSION = 1` (`kostral/core/contract.py`)
 
-**Status: v0.** This replaces the "draft v0" in `engine-contract.md`. It was written after the Trivy adapter ran against real Trivy output (0.76.2), as ADR16 asked. It describes what the code does today. Section 8 lists what is deliberately not in v0; those items go into v0.1.
+**Status: v0.** This is the authoritative contract. It replaces the earlier draft, kept for history in [`archives/engine-contract.md`](archives/engine-contract.md) (superseded, do not implement against it). It was written after the Trivy adapter ran against real Trivy output (0.76.2), as ADR16 asked, and describes what the code does today. Section 8 lists what is deliberately not in v0; those items go into v0.1.
 
-There are three kinds of engine. They share one set of rules (section 2) and differ in where they run and what travels between them.
+**Who this is for.** People who write an engine or plug one into a workflow. If you only run `koss explain` or `koss optimize`, start with the [README](../README.md) instead.
 
-| | Local | Remote (`native`) | External (`external`) |
-| :--- | :--- | :--- | :--- |
-| Runs | In the KOSTRAL process | HTTP service | A third-party scanner, as a subprocess or behind a small HTTP server |
-| Speaks | `ctx` directly | IRs in, IRs and findings out | Raw manifests in, a SARIF log out |
-| May mutate | Yes, if the workflow grants it | Yes, if workflow and registry both agree | Never |
-| Findings come from | The engine appends them | The engine returns them, the client appends them | A mapper turns SARIF into findings |
-| Failure | Exception, exit 3 | Handshake or reply error, exit 3 | Tool or log error, exit 3 |
+## Engine kinds
+
+KOSTRAL has one **system engine** and four **forms** of workflow engine. The system engine is not a workflow choice; the four forms share one set of rules (section 2) and differ in where they run and what travels between them.
+
+**System engine: coverage.** `KostralRunner` runs the coverage engine before every workflow. A workflow cannot skip it, `--skip-rules` and `--allow-rules` do not hide its findings, and it runs outside the bus checks of section 2.3 because it is KOSTRAL's own code (ADR2). Everything below concerns the engines in a workflow.
+
+| | Local | Remote, native | External, local form | External, remote form |
+| :--- | :--- | :--- | :--- | :--- |
+| Profile | none | `native` | `external` | `external` |
+| Examples | Built-in Optimizer, Validator, Security; your own `Module` | `examples/remote/*_server.py` | `ExternalToolEngine` running a scanner | `examples/external/trivy_server.py` |
+| Runs | In the KOSTRAL process | A separate HTTP service | A subprocess | A KOSTRAL server wrapped around a scanner command |
+| Speaks | `ctx` directly | IRs in, IRs and findings out | Raw manifests in files, a SARIF log out | `{"documents": [...]}` in, `{"sarif": ...}` out |
+| May mutate | If the workflow grants it | If workflow and registry both agree | Never | Never |
+| Findings come from | The engine appends them | The engine returns them, the client appends them | A mapper turns SARIF into findings | The same mapper, on the client |
+| Needs | Nothing | Registry entry, token | Tool installed, `mapping` | Registry entry (with `mapping`), token, tool on the server |
+| Failure | Exception, exit 3 | Handshake or reply error, exit 3 | Tool or log error, exit 3 | Handshake, server or log error, exit 3 |
+
+All four are run the same way: list them in a workflow file and start it with `koss remote <manifest> --exec workflow.py`. The command name is historical; a workflow made only of local engines runs under it too. `koss explain` and `koss optimize` run fixed workflows of built-in engines.
 
 ## 1. What an engine is
 
@@ -33,7 +44,7 @@ workflow = {
 }
 ```
 
-Order is `seq_before`, `parallel_checks`, `seq_after`. `parallel_checks` runs one engine after another, in list order, today. The name says the engines are eligible to run in parallel, not that they do (ADR8). `KostralRunner` runs the coverage engine before the workflow; the workflow cannot skip it and `--skip-rules` / `--allow-rules` do not hide its findings (ADR2).
+Order is `seq_before`, `parallel_checks`, `seq_after`. `parallel_checks` runs one engine after another, in list order, today. The name says the engines are eligible to run in parallel, not that they do (ADR8). `KostralRunner` runs the system coverage engine before the workflow (see "Engine kinds"); the workflow cannot skip it (ADR2).
 
 ## 2. Shared rules (all three kinds)
 
@@ -67,7 +78,7 @@ The bus snapshots documents and report before an engine and compares after. A br
 | The report only grows | An earlier finding was removed or edited |
 | Unanalyzed documents are untouchable | A document of an unmodeled kind was edited, removed or reordered |
 
-The bus observes documents and the report only. Files, network and other side effects are not observed and engines are not sandboxed.
+The bus observes documents and the report only. Files, network and other side effects are not observed and engines are not sandboxed. The system coverage engine is the one engine that runs outside these checks.
 
 ### 2.4 Exit codes
 
@@ -90,7 +101,7 @@ Text, JSON and YAML renderers show the same findings.
 
 ## 3. Local engine
 
-Runs in process. The workflow author owns the code, so the workflow author grants mutation (ADR4).
+Runs in process. The built-in engines are local engines too. The workflow author owns the code, so the workflow author grants mutation (ADR4); the built-in Optimizer declares it in its own metadata.
 
 ```python
 class TeamLabelEngine(Module):
@@ -154,7 +165,7 @@ Exactly these fields; a missing or extra field is an error.
 ### 4.4 Exchange
 
 1. The client reads `/describe` and checks name, contract version, pinned version and kinds, and the mutation permission. Any mismatch: error, nothing sent.
-2. Request: `{"irs": [{"kind": ..., "manifest": ...}], "opts": {...}}`. Only pinned kinds are sent. Everything else, and every Secret not named, stays in the client and is merged back in its original position. The server also answers `400` to an undeclared kind.
+2. Request: `{"irs": [{"kind": "DeploymentIR", "manifest": {...}}], "opts": {...}}`. The outer `kind` is KOSTRAL's IR class name (`DeploymentIR`, `ServiceIR`, `OpaqueIR`...); the Kubernetes kind is inside `manifest`. This is Python-shaped and is a known v0 limitation (section 8, item 12). Only pinned kinds are sent. Everything else, and every Secret not named, stays in the client and is merged back in its original position. The server also answers `400` to an undeclared kind.
 3. Reply: `{"irs": [...], "findings": [...]}`. Same number of documents, same kind at each position. Findings are appended, never a replacement report (ADR15).
 4. A reply that is not JSON, or lacks `irs` or `findings`, is an error, not an empty result.
 
@@ -214,6 +225,7 @@ This is KOSTRAL's own small server around a scanner command. It is not Trivy's `
 - **Descriptor:** `"profile": "external"` and `mutates: false`. A registry entry may not request or approve mutation.
 - **Limits:** request and reply capped at 10 MB (`413` for a larger request), plus a tool timeout.
 - Authentication and handshake are as in 4.2 and 4.5.
+- **The version pin is a declaration.** The registry pins the version the server declares at `/describe`. KOSTRAL does not run the tool to check it. The version the tool writes into its own SARIF log is recorded in `ctx.artifacts` (5.4) but not compared with the pin (section 8, item 13).
 
 ### 5.3 Mapping (both forms)
 
@@ -237,14 +249,21 @@ The mapping is pinned, so severity and fix decisions are reviewed, not hidden in
 
 ## 6. What changed since the draft
 
-- The mapper passes against real Trivy 0.76.2 SARIF (10 results). The "not verified against real output" note is closed, except the clean-run case (section 8).
+Since the draft (2026-11-28):
+
+- The mapper passes against **real Trivy 0.76.2 SARIF** (10 results: 2 errors, 8 warnings), saved as `tests/integration/fixtures/trivy-good.sarif.json`. The earlier "not verified against real output" note is closed, except the clean-run case (section 8, item 5).
 - `issue` for Trivy is the `Message:` line, not the whole packed message.
-- JSON output has a compact default and a verbose form; the flag reaches the JSON renderer.
-- The local form of the external profile (`ExternalToolEngine`) has a written command contract.
+- JSON output has a compact default and a `--verbose` form; the flag reaches the JSON renderer.
+- The local form of the external profile (`ExternalToolEngine`) has a written command contract (5.1).
+- The descriptor has an optional `profile` field (ADR18). It is additive, so `CONTRACT_VERSION` stays 1.
+
+In this revision (2026-12-05, wording only): the system coverage engine is separated from workflow engines; the table now shows all four forms; the wire format of the native profile and the version-pin behavior are stated as they are; the earlier draft moved to `archives/`; section 8 gained items 12 and 13.
 
 ## 7. Verification
 
-Tested: `tests/integration/test_external.py` (48 tests) with the real Trivy fixture `fixtures/trivy-good.sarif.json`. Not run in the sandbox: the full suite with snapshots, and Trivy itself (the fixture is a real run done by the author).
+- **Full suite:** 298 tests, listed in the generated [test report](transparency/test-report.md) (`python tests/report.py`). One is a known, documented failure (section 8, item 9).
+- **External profile:** `tests/integration/test_external.py` (48 tests), including the real Trivy fixture above. Trivy itself is not run by the tests; the fixture is a real run made by the author.
+- **Guarantees:** each guarantee is mapped to a runtime check and test ids in [guarantees](guarantees.md).
 
 ## 8. Not in v0 (candidates for v0.1)
 
@@ -252,10 +271,12 @@ Tested: `tests/integration/test_external.py` (48 tests) with the real Trivy fixt
 2. **Output channel.** Tools that only write SARIF to a file are not supported without a wrapper.
 3. **Tool-specific text handling in the mapper.** The `Message:` rule is Trivy-shaped logic in generic code. Move it into the mapping (for example `message_pattern`).
 4. **Severity names.** The defaults give `HIGH` next to `medium` and `low`, and there is no `CRITICAL` (ADR15). Decide the casing and add the level.
-5. **Clean run.** Not verified whether Trivy writes `"results": []` for a clean run. This decides whether the "absent means not performed" rule needs a profile option.
+5. **Clean run.** The mapper treats `"results": []` as "found nothing" and a missing `results` as "not performed" (both tested with synthetic logs). Not verified against a real Trivy run that finds nothing. This decides whether the "absent means not performed" rule needs a profile option.
 6. **Non-SARIF tools** (for example kube-score) need a second mapper behind a small mapper interface.
 7. **Empty fields.** `message` and `impact` are `null` for external findings.
 8. **Documents:** each is scanned as its own file, so cross-document checks are not seen. Findings carry no line numbers (the log keeps them). `ctx.opts` is still sent to native engines.
 9. **Opaque documents:** a mutating engine that inserts a typed document ahead of them is rejected as if it had reordered them (ADR7, decision pending).
 10. **Transport:** no TLS setup help, no token rotation, no request size limit on the native server, and the example server handles one request at a time.
 11. **Output kinds** in the descriptor, concurrent execution of `parallel_checks`, finer permissions than `mutates`, and version negotiation beyond `contract_version == 1`.
+12. **Native wire format.** The outer `kind` of each document is a Python IR class name (`DeploymentIR`), a reply must contain `irs` even from a read-only engine, and `ctx.opts` is sent in full (ADR13, ADR16). An engine in another language has to know the IR names. External scanners already receive plain manifests.
+13. **Version pins.** The pinned version is what the server declares. Checking it against the tool's real version (`trivy --version`, or the version in the SARIF log) is not done.

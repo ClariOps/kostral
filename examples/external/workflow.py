@@ -16,6 +16,6 @@ with open(Path(__file__).resolve().parent / "registry.json") as handle:
 
 workflow = {
     "seq_before": [],
-    "parallel_checks": [SecurityEngine(), from_registry(registry["example-scanner"])],  # both read-only
-    "seq_after": [RendererEngine()],
+    "parallel_checks": [ from_registry(registry["trivy"])],  # both read-only
+    "seq_after": [SecurityEngine(),  RendererEngine()],
 }

@@ -113,11 +113,9 @@ def render_banner():
 ██║  ██╗╚██████╔╝███████║   ██║   ██║  ██║██║  ██║███████╗
 ╚═╝  ╚═╝ ╚═════╝ ╚══════╝   ╚═╝   ╚═╝  ╚═╝╚═╝  ╚═╝╚══════╝
 
-Kostral — Pre-Deployment Intelligence System
+Kostral — Engine Governance for Kubernetes
 ────────────────────────────────────────────
-Analyze • Optimize • Validate • Secure
-
-"Making Kubernetes predictable before it runs"
+Same input, same result, every time
 """
     init(autoreset=True)
     print(Fore.GREEN + banner + Style.RESET_ALL)
