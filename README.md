@@ -5,29 +5,32 @@
   </picture>
 </p>
 
-# Kostral: Engine Governance for Kubernetes
+# KOSTRAL — Engine Governance for Kubernetes
+
 **Same manifest, same decision, every time, with every change explained. Engines plug in under one contract.**
 
-Kostral runs analysis and optimization engines over Kubernetes manifests before they reach a cluster. Every engine, local or remote, runs under one contract that Kostral itself enforces: what the engine may change, what it must report, and what it declares about itself.
+KOSTRAL runs analysis and optimization engines over Kubernetes manifests before they reach a cluster. It checks what each engine is allowed to do, protects earlier findings, and produces one report and one exit code, whether an engine is built in, a remote service, or a third-party scanner such as Trivy.
 
-> **Status: early (`0.1.1b1`).** The pipeline, the 14 built-in rules and the contract checks are implemented and tested. Remote engines are experimental. Each claim below is backed by a test or an example you can run; the [Status](#status) table says which.
+> **Status: early preview (`0.1.1b1`).** The CLI, 14 built-in rules, the engine contract checks and the documented guarantees are implemented and tested. Remote engines and the external-scanner adapter are experimental. This is an evaluation release, not a claim of production readiness.
 
 Built by [ClariOps](https://clariops.io).
 
-## Demo (about 5 minutes)
+## See it in action
 
 [![Watch the KOSTRAL demo on Loom](https://cdn.loom.com/sessions/thumbnails/e6281c9220fc42179c161df46d0e8dca-with-play.gif)](https://www.loom.com/share/e6281c9220fc42179c161df46d0e8dca)
 
-[**Watch the demo on Loom**](https://www.loom.com/share/e6281c9220fc42179c161df46d0e8dca) · Captions available in the player.
+[**Watch the demo on Loom**](https://www.loom.com/share/e6281c9220fc42179c161df46d0e8dca) · About 5 minutes. A workflow of local and remote engines, one shared report, repeatable output, and an engine rejected for breaking its contract.
 
-The demo shows how KOSTRAL brings independently developed engines into one contract-governed workflow:
+## Two ways to use KOSTRAL
 
-- A Helm-rendered manifest passes through a local security and remote engines.
-- All engines operate under one contract, producing a single report and exit code.
-- Two runs produce identical output, demonstrating deterministic execution.
-- An engine is swapped through `workflow.py` without changing the other components.
-- A rogue engine is rejected by the ServiceBus for violating its declared contract.
+| | Built-in workflows | Custom workflows |
+|---|---|---|
+| For | Checking manifests today | Plugging in your own or third-party engines |
+| Commands | `koss explain`, `koss optimize` | `koss remote <manifest> --exec workflow.py` |
+| Engines | The built-in ones (Validator, Security, Optimizer) | Any mix of local, remote and external engines you list in `workflow.py` |
+| Read | This page | [Engine contract v0](docs/contract-v0.md), [Writing an engine](docs/writing-an-engine.md) |
 
+The [engine contract](docs/contract-v0.md) is for the second column: it is the specification an engine author or workflow owner needs. The bus enforces the same checks on built-in engines, but you do not need the contract to run `explain` or `optimize`.
 
 ## Try it
 
@@ -35,70 +38,116 @@ The demo shows how KOSTRAL brings independently developed engines into one contr
 git clone https://github.com/ClariOps/kostral.git
 cd kostral
 pip install -e .
-
-koss explain ./examples/demo/bad.yaml                 # analyze only
-koss optimize ./examples/demo/bad.yaml --dry-run      # optimize, then analyze the result
-koss explain ./examples/demo/bad.yaml --output=json   # machine-readable
 ```
 
-`bad.yaml` is misconfigured on purpose and has one error-level finding, so these commands exit with code 1.
+**1. Analyze a deliberately broken manifest** (exits `1`: it has an error-level finding)
 
-Rendered manifests can be piped in from stdin, for example `helm template ./chart | koss optimize - --dry-run`.
+```bash
+koss explain ./examples/demo/bad.yaml
+```
 
-## What it does today
+**2. See an optimization and its report** (the optimizer fills in a missing CPU request and says so; the changed manifest goes to stdout, the report to stderr)
 
-- **A fixed, readable workflow.** `koss optimize` runs Optimizer, Validator, Security, Renderer. `koss explain` runs Validator, Security.
-- **14 built-in rules.** 5 optimizer rules (defaults for CPU, memory, their limits, and replicas), 6 validator rules (probes, NodePort exposure, over- and under-provisioning, replica scaling), 3 security rules (latest tag, privileged container, run as root). Each resource is analyzed on its own; there is no cross-resource logic yet.
-- **Nothing is silently dropped.** Kinds Kostral does not model (CRDs, for example) pass through unchanged and are reported as unanalyzed.
-- **A contract the bus enforces.** Around every engine the bus compares the manifests and the report before and after. A read-only engine that changes a manifest is rejected. An engine that changes a manifest without reporting it is rejected. No engine can erase earlier findings.
-- **Same input, same output.** Tested from different working directories and with shuffled file order.
-- **Failures are errors, not empty reports.** Exit codes: `0` clean, `1` error-level findings, `2` usage error, `3` engine or internal failure.
+```bash
+koss optimize ./examples/cases/optimization/cpu-default.yaml --dry-run --output=yaml --verbose
+```
 
-## Engines and the contract
+**3. Write an engine in 20 lines** (a read-only engine, no servers needed; exits `0` with one warning)
 
-An engine is a Python class with a `name` and a `process(ctx)` method. It can run in-process or as a separate HTTP service. Either way Kostral checks it the same way. Read the [engine contract (draft v0)](docs/engine-contract.md), then try a read-only engine and a rogue one in [`examples/engine-writer/`](examples/engine-writer/):
+```bash
+koss remote ./examples/demo/bad.yaml --exec ./examples/engine-writer/team_label_workflow.py
+```
+
+**4. Watch KOSTRAL reject an engine that breaks its contract** (exits `3`)
 
 ```bash
 koss remote ./examples/demo/bad.yaml --exec ./examples/engine-writer/rogue_workflow.py
-# koss: engine contract violation: engine 'rogue-engine' changed the manifests
-# but its metadata says mutates=False          (exit code 3)
 ```
 
-Remote engines (experimental) add a handshake before any document is sent: the server's name, contract version, pinned version and input kinds must match; a bearer token is required; Secrets stay on the client unless the registry names them. The shipped example runs three engines on localhost. It is a demonstration, not a production service: static JSON registry, no request size limits, one request at a time.
+**5. Run an external scanner next to the built-in engines** (a bundled example scanner, no install; exits `1`)
+
+```bash
+koss remote ./examples/demo/bad.yaml --exec ./examples/external/local_workflow.py
+```
+
+**6. Remote engines over HTTP and Trivy** need a few terminals. See the [demo guide](docs/demo.md).
+
+## What each part is
+
+KOSTRAL has four kinds of engine. The first is not part of your workflow.
+
+| Kind | Examples | Runs | Checked by the bus |
+|---|---|---|---|
+| **System** | Coverage (reports kinds KOSTRAL does not analyze) | Always, before any workflow; a workflow cannot leave it out | No, it is trusted KOSTRAL code |
+| **Built-in local** | Optimizer, Validator, Security, Renderer | In the KOSTRAL process | Yes |
+| **Remote** | Your service speaking KOSTRAL's protocol (`native` profile) | Over HTTP | Yes |
+| **External** | Trivy or another SARIF scanner (`external` profile) | As a subprocess, or behind a small KOSTRAL server | Yes; read-only |
+
+Details: [Architecture](docs/architecture.md).
+
+## What is not analyzed, and what is dropped
+
+KOSTRAL tells you when it skips something, with one exception. Know the difference:
+
+| Input | What happens |
+|---|---|
+| A Kubernetes kind KOSTRAL does not model (StatefulSet, CronJob, a CRD, `List`) | **Reported.** One `unanalyzed-resource-kind` warning per document. The document is kept, unchanged and in order. No engine may edit, remove or reorder it. |
+| A YAML document with no `kind` (a plain map, a list, an empty document) | **Silently dropped.** No warning, and it is missing from the YAML output. |
+| Files in a directory that do not match `*.y*ml`, and sub-directories | **Silently ignored.** Directory input is not recursive. |
+| YAML comments and quoting style | **Lost** in YAML output (`yaml.safe_load`). Content and key order are kept. |
+| Relationships between resources (a Service whose selector matches no Deployment) | **Not checked.** Each resource is analyzed alone. |
+
+## What is implemented
+
+- **Two built-in workflows.** `koss explain` runs validation and security analysis. `koss optimize` runs optimization first, then validation and security, then the renderer (and an optional deploy step with `--target`).
+- **14 built-in rules.** Five optimizer, six validator and three security rules. The optimizer only fills in missing defaults; it does not tune values you set.
+- **Contract-governed engines.** The ServiceBus checks every engine against its declared permissions: read-only means read-only, mutations are reported, earlier findings cannot be removed, unanalyzed documents cannot be touched.
+- **Third-party scanners.** A Trivy adapter maps SARIF output into KOSTRAL findings, run locally or behind a server. The mapping was checked against real Trivy 0.76.2 output.
+- **Explicit outcomes.** Exit `0`: no error-level findings. `1`: error-level findings, or a requested deploy failed. `2`: usage error. `3`: an engine or KOSTRAL itself failed.
 
 ## Status
 
-| Area | Status | Evidence |
-| :--- | :--- | :--- |
-| CLI: `explain`, `optimize`, stdin, JSON/YAML output, exit codes | Implemented | `test_guarantees.py`, `test_matrix.py` |
-| 14 built-in rules | Implemented | `test_matrix.py` runs every example manifest |
-| Contract checks: mutation, descriptor, errors | Implemented | `test_contract.py`, `test_descriptor.py`, `test_runner.py` |
-| Remote engines over HTTP | Experimental | `test_remote.py`, `test_token.py`, `test_hold_back.py` |
-| Third-party tool adapters (for example Trivy) | Planned | decision records ADR6, ADR7 (Proposed) |
-| Concurrent engines | Planned; `parallel_checks` runs read-only engines one after another, in list order | ADR9 |
-| `--target` deployment | Experimental, outside the engine contract | |
-| DSL (`koss run`), `koss generate` | On hold | |
-| Auto-fix, hosted service, other orchestrators | Ideas, not planned work | |
+| Area | Status | Notes |
+|---|---|---|
+| `koss explain`, `koss optimize`, output formats, exit codes | Implemented | [CLI reference](docs/cli.md) |
+| 14 built-in rules | Implemented | [Rule audit](docs/transparency/rule-audit.md) |
+| Engine contract v0 and bus checks | Implemented | [Contract v0](docs/contract-v0.md) |
+| Guarantees and their tests | Documented and tested | [Guarantees](docs/guarantees.md) · [Test report](docs/transparency/test-report.md) |
+| Remote engines (`native` profile) | Experimental | Plain HTTP, token auth, one request at a time; not production infrastructure |
+| External scanners (`external` profile), Trivy | Experimental | SARIF only; one exit-code policy (see limitations) |
+| `parallel_checks` | Sequential | Runs in declared order; concurrent execution is not implemented |
+| `koss run`, `koss generate` | On hold | Not part of the primary workflow; they bypass the coverage engine |
+| Hosted service, discovery, other orchestrators | Not built | Ideas only |
 
 ## Known limitations
 
-- One test is marked as a known failure: a mutating engine that inserts a typed document ahead of unanalyzed ones is rejected as if it had reordered them ([test report](docs/transparency/test-report.md)).
-- A mutating engine must report its changes, but the bus checks that at least one optimization finding exists, not that the report describes every change.
-- The bus observes manifests and the report only. It does not see files, network calls or other side effects of an engine.
-- Kostral does not judge whether an engine's findings are correct.
+- KOSTRAL does not decide whether an engine's findings are correct.
+- When a mutating engine changes documents, the bus requires at least one `optimization` finding. It does not prove that every change is described.
+- The bus watches manifests and the report. It does not sandbox engines or observe files, network or processes.
+- A scanner that exits non-zero when it finds problems (Checkov, Kubescape, likely) is treated as broken. Trivy works because it exits `0` by default.
+- External scanners see one document per file, so cross-document checks are not seen.
+- A mutating engine that inserts a typed document ahead of unanalyzed ones is rejected by mistake. This is a known, tested failure.
+- The remote protocol for `native` engines still uses Python class names (`DeploymentIR`) on the wire.
+- Deterministic execution does not make an outside service or AI model deterministic. See [Guarantees](docs/guarantees.md).
+
+The full list is in [Contract v0, section 8](docs/contract-v0.md#8-not-in-v0-candidates-for-v01).
 
 ## Documentation
 
-- [CLI reference](docs/usage.md)
-- [Guarantees, and the test behind each one](docs/guarantees.md)
-- [Engine contract, draft v0](docs/engine-contract.md)
-- [Architecture](docs/architecture.md)
-- [Decision records](docs/adr.md) and [test report](docs/transparency/test-report.md)
-- [Documentation index](docs/README.md)
+| Read | When |
+|---|---|
+| [Demo guide](docs/demo.md) | Run every example, including remote engines and Trivy |
+| [CLI reference](docs/cli.md) | Commands, options, output formats, exit codes |
+| [Architecture](docs/architecture.md) | How the pieces fit |
+| [Engine contract v0](docs/contract-v0.md) | The specification, for engine authors |
+| [Writing an engine](docs/writing-an-engine.md) | Step by step: local, remote, external |
+| [Guarantees](docs/guarantees.md) | What is promised and what evidence backs each promise |
+| [Decision records](docs/adr.md) | Why it is built this way |
+| [Documentation index](docs/README.md) | Everything else |
 
-## Contributing
+## Feedback and contributions
 
-While the engine contract is a draft, the most useful contributions are feedback on the contract and bug reports. See [CONTRIBUTING.md](CONTRIBUTING.md).
+KOSTRAL is an early preview. The most useful thing you can send is a real manifest where a finding is wrong, missing or unclear, or a question about the contract. If you maintain a tool you would want to run as an engine, tell us what the contract is missing. Open an issue or discussion in the [GitHub repository](https://github.com/ClariOps/kostral), and see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

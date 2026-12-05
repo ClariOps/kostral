@@ -1,5 +1,27 @@
-Date: 2026-11-18
-Updated: 2026-11-23
+# Decision records
+
+Date: 2026-11-18 · Updated: 2026-12-05 (reconciled with the repository and contract v0)
+
+| ADR | Decision | Status |
+|---|---|---|
+| 1 | OpaqueIR for unmodeled kinds | Completed |
+| 2 | System runner layer (coverage always runs) | Completed |
+| 3 | Remote mutation needs workflow and registry | Completed |
+| 4 | Local mutation is granted by the workflow | Completed |
+| 5 | Engine descriptor and handshake | Completed (`output_kinds` deferred) |
+| 6 | Hold back undeclared kinds and Secrets | Completed |
+| 7 | Mutation enforcement by the bus | Completed (one known limitation) |
+| 8 | `parallel_checks` runs sequentially | Completed |
+| 9 | Error model and exit codes | Completed |
+| 10 | Merge-back checks for remote replies | Completed |
+| 11 | Token authentication | Completed (TLS, rotation, limits open) |
+| 12 | Pipeline shape for third-party output | Completed, refined by ADR18 |
+| 13 | Unit of exchange | Partly open (native wire still uses IR names) |
+| 14 | Lossless round trip | Completed |
+| 15 | Findings are append-only | Completed (severity names open) |
+| 16 | Contract v0 on hold | Closed: contract v0 written 2026-11-28 |
+| 17 | Implementation language | Deferred |
+| 18 | External profile and SARIF mapper | Completed (experimental) |
 
 ## ADR1. OpaqueIR-unknownKind-undetected
 
@@ -49,7 +71,8 @@ KostralRunner runs the CoverageEngine first, then the user workflow (the bus).
 
 Preserves explicit declaration rules within user workflows while ensuring system-level guarantees (like OpaqueIR fallback handling) always execute reliably.
 
-- The CoverageEngine runs outside the bus checks (trusted system code).
+- The CoverageEngine runs outside the bus checks (trusted system code). It is the only engine with that status.
+- The on-hold commands `koss run` and `koss generate` do not go through KostralRunner, so they do not run it.
 - skip_rules / allow_rules do not hide it.
 - Its findings come first, so unanalyzed resources are listed first in the report.
 - Revisit if a workflow needs a deliberate opt-out (for example Helm charts full of ServiceAccounts).
@@ -122,6 +145,8 @@ For a remote third party engine to communicate, there must be a contract, author
 
 Basic client/server cross check verified. Revisit when a remote engine needs to add documents (that is what output_kinds would declare).
 
+Later addition (ADR18): the descriptor may carry an optional `profile` (`native` or `external`). It is additive, so contract_version stays 1. The pinned version is what the server declares; it is not compared with the real tool's version (contract v0, section 8).
+
 
 ## ADR6. Secret Hold back
 
@@ -135,7 +160,7 @@ Hold back and send only the allowed, explicit kinds of IR to the remote server.
 
 ### Decision
 
-Hold back every IR the engine did not declare. The client sends only the kinds pinned in the registry, and the server also answers 400 to any other kind. Redaction was rejected: a redacted value coming back would overwrite the real Secret.
+See also ADR10, which adds the checks on the reply. Hold back every IR the engine did not declare. The client sends only the kinds pinned in the registry, and the server also answers 400 to any other kind. Redaction was rejected: a redacted value coming back would overwrite the real Secret.
 
 ### Consequences
 
@@ -205,7 +230,7 @@ Engine failure, timeout, malformed response, missing tools. All must be an error
 
 Each failure is segregated:
 
-1. Exit codes: 0 clean, 1 the manifest has errors (status FAILED), 2 usage error, 3 an engine or KOSTRAL itself failed. Engine failures raise and exit 3, kept distinct from "the manifest failed" (exit 1).
+1. Exit codes: 0 clean, 1 the manifest has errors (status FAILED) or a requested deploy failed, 2 usage error, 3 an engine or KOSTRAL itself failed. Engine failures raise and exit 3, kept distinct from "the manifest failed" (exit 1).
 2. They never become report events or ctx.errors.
 3. The exit code is derived once, from the final ctx, after all engines and renderers have run. Engines never call exit.
 
@@ -269,13 +294,13 @@ For remote third party engines, the output response will be different.
 
 ### Decision
 
-Currently sarif based apps are supported, Sarif based output will be JSON kostral, then merge back to findings to get same ouptut. 
-original engine response shall remain in ctx.aritifacts["trivy|xyz|kubescore"], in that format   
-ctx.artifacts[name] = {"format", "tool", "version" ,"documents_sent", "results"}
+Currently SARIF-based tools are supported. Their output is mapped into KOSTRAL findings, so the report is the same whatever produced it (refined and implemented by ADR18).
+
+Provenance is kept in `ctx.artifacts[<engine name>]` = {"format", "tool", "version", "documents_sent", "results"}. The raw tool output is stored under `raw` only when the engine is built with `keep_raw=True`; by default it is not kept.
 
 ### Consequences
 
-Output shall remain same (kostral based JSON), independent of engine Profile (external|native) 
+Output stays the same KOSTRAL-shaped report, independent of the engine profile (`external` or `native`). The `raw` key is opt-in, so a default run does not keep the tool's own output.
 
 
 ## ADR13. Unit of exchange
@@ -296,7 +321,9 @@ IR plus artifacts isn't enough. It works for Kostral's own engines. A third-part
 
 ### Consequences
 
-Rogue engine got rejected, unknown KINDS hold in the client end and merge back to the ctx, No mutating engine got rejected on request, Error contract violation or others raised  
+Rogue engines are rejected; kinds an engine did not declare are held back on the client and merged back into the context; contract violations are raised, not swallowed.
+
+Status of the two "still proposed" items: for the `external` profile both are done (raw manifests go out, only a SARIF log comes back; ADR18). For the `native` profile both are still open: the wire still carries IR class names (`DeploymentIR`), and a read-only engine's reply still has to contain `irs`.
 
 
 ## ADR14. Lossless round trip
@@ -334,14 +361,14 @@ The client never reads a report from a reply. It appends the returned findings w
 
 ### Consequences
 
-No engine can erase findings. Severity names are still inconsistent (low, medium, HIGH) and have no CRITICAL; to be decided with the Trivy adapter.
+No engine can erase findings. Severity names are still inconsistent (low, medium, HIGH) and have no CRITICAL. This was to be decided with the Trivy adapter and is still open (contract v0, section 8, item 4).
 
 
 ## ADR16. Contract v0 on hold
 
 ### Status
 
-Decided
+Closed. Contract v0 was written on 2026-11-28 after the Trivy adapter ran against real Trivy output; see `contract-v0.md`. The original decision is kept below.
 
 ### Context
 
@@ -397,6 +424,8 @@ Third-party scanners (Trivy, kube-linter, Checkov) do not speak the native proto
 ### Consequences
 
 - A new scanner needs a server around its command and a `mapping` block. It does not need new code in KOSTRAL, unless its SARIF cannot express a fix (then use `default_fix` or write a tool-specific mapper).
-- Each document is scanned as its own file, so checks across documents are not seen. Findings carry no line numbers yet. And Get Results=[]
+- Each document is scanned as its own file, so checks across documents are not seen. Findings carry no line numbers yet.
+- A log with `results: []` is mapped as a clean run and a log with no `results` is an error. That is tested with synthetic logs, not yet confirmed against a real Trivy run that finds nothing.
+- A scanner that exits non-zero when it finds problems is treated as broken (contract v0, section 8, item 1).
 - The 10 MB size limits and the timeout apply to the external profile only. The native profile still has none (ADR11).
 - Revisit if a scanner's SARIF cannot carry a fix, or if two scanners need different resource resolution.
