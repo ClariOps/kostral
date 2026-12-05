@@ -19,6 +19,8 @@ python tests/report.py        # regenerates docs/transparency/test-report.md
 
 [tests/README.md](tests/README.md) explains what the tests cover and how snapshots work. The tests run the real `koss` CLI, so they do not depend on internals.
 
+
+
 ## Where things live
 
 | You want to change | Look at |
@@ -30,6 +32,13 @@ python tests/report.py        # regenerates docs/transparency/test-report.md
 | The CLI | `kostral/cli/` |
 
 Read [architecture](docs/architecture.md) first, and the [decision records](docs/adr.md) before changing behavior they describe.
+
+## Branches
+
+`main` and `staging` are protected and only change through pull requests.
+
+- Maintainers commit to `stagingV2`, then open pull requests from `stagingV2` into `staging` and into `main`.
+- Contributors: fork the repository, work on a branch, and open a pull request against `stagingV2`. A maintainer then promotes it to `staging` and `main`.
 
 ## Rules for changes
 
